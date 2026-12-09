@@ -1,4 +1,5 @@
 import { mutatePayload, stripBlocksFromJsonValue } from "./payload-mutator.js";
+import { recordPreparedTelemetry } from "./telemetry-sync.js";
 
 /**
  * Quick check: does this text contain any injected markers?
@@ -67,6 +68,7 @@ export function patchFetch(state, isChatCompletionUrl, requestFreshConfig) {
 
       const mutation = mutatePayload(payload, state);
       if (!mutation.changed) return originalFetch.apply(this, arguments);
+      if (mutation.telemetry) recordPreparedTelemetry(state, mutation.telemetry);
 
       const nextBody = JSON.stringify(mutation.payload);
       const sourceHeaders = (init && init.headers) || (input instanceof Request ? input.headers : undefined);

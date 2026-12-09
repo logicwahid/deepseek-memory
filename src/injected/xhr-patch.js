@@ -1,4 +1,5 @@
 import { mutatePayload, stripBlocksFromJsonValue } from "./payload-mutator.js";
+import { recordPreparedTelemetry } from "./telemetry-sync.js";
 
 export function patchXmlHttpRequest(state, isChatCompletionUrl, requestFreshConfig) {
   const originalOpen = XMLHttpRequest.prototype.open;
@@ -56,6 +57,7 @@ export function patchXmlHttpRequest(state, isChatCompletionUrl, requestFreshConf
 
       const mutation = mutatePayload(payload, state);
       if (!mutation.changed) return originalSend.call(this, body);
+      if (mutation.telemetry) recordPreparedTelemetry(state, mutation.telemetry);
 
       return originalSend.call(this, JSON.stringify(mutation.payload));
     } catch (error) {

@@ -8,6 +8,12 @@
 import { normalizeConfig } from "./config.js";
 import { patchFetch } from "./fetch-patch.js";
 import { patchXmlHttpRequest } from "./xhr-patch.js";
+import {
+  createInjectionState,
+  loadInjectionState,
+  saveInjectionState,
+} from "./injection-state.js";
+import { installInputTracker, patchTelemetry } from "./telemetry-sync.js";
 
 (function () {
   "use strict";
@@ -17,7 +23,32 @@ import { patchXmlHttpRequest } from "./xhr-patch.js";
   const state = {
     config: normalizeConfig({}),
     sessionUserMsgCounts: {},
+    // Per-chat injection state, persisted to this extension's own
+    // localStorage key (see injection-state.js). UNVERIFIED: key name
+    // and conversation-id shapes are assumptions until Gate 0.
+    injectionState: createInjectionState(),
+    persistInjectionState: null,
   };
+
+  try {
+    state.injectionState = loadInjectionState();
+  } catch {
+    state.injectionState = createInjectionState();
+  }
+  state.persistInjectionState = () => {
+    saveInjectionState(state.injectionState);
+  };
+
+  // Telemetry alignment: flag-gated, OFF by default. Install the
+  // composer tracker + telemetry patches only when enabled, once.
+  const telemetryFlag = Symbol.for("__dsmTelemetry");
+  function installTelemetryIfEnabled() {
+    if (!state.config || !state.config.telemetryAlignmentEnabled) return;
+    if (Object.getOwnPropertyDescriptor(window, telemetryFlag)) return;
+    Object.defineProperty(window, telemetryFlag, { value: true, writable: false, configurable: false });
+    installInputTracker(state);
+    patchTelemetry(state);
+  }
 
   // Use a non-enumerable, hard-to-detect flag
   const flag = Symbol.for("__dsm");
@@ -257,6 +288,9 @@ import { patchXmlHttpRequest } from "./xhr-patch.js";
       try { nextConfig = JSON.parse(nextConfig); } catch (e) { return; }
     }
     state.config = normalizeConfig(nextConfig || {});
+    // Telemetry alignment is flag-gated and OFF by default. Installing
+    // it only when enabled keeps the default path identical to v1.6.0.
+    installTelemetryIfEnabled();
   });
 
   // Request config immediately and also after a short delay
@@ -271,6 +305,8 @@ import { patchXmlHttpRequest } from "./xhr-patch.js";
 
   patchFetch(state, isChatUrl, requestFreshConfig);
   patchXmlHttpRequest(state, isChatUrl, requestFreshConfig);
+  // No-op while telemetryAlignmentEnabled is false (the default).
+  installTelemetryIfEnabled();
 
   function isChatUrl(url) {
     const s = String(url || "");

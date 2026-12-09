@@ -28,6 +28,10 @@ export async function pushConfigToPage() {
         importance: item.importance,
       })),
       disableMemory: Boolean(state.settings.disableMemory),
+      injectionFrequency: state.settings.injectionFrequency || "first",
+      injectionInterval: state.settings.injectionInterval || 3,
+      // Flag-gated and OFF by default; see telemetry-sync.js.
+      telemetryAlignmentEnabled: Boolean(state.settings.telemetryAlignmentEnabled),
     };
     window.dispatchEvent(new CustomEvent(EVT_CONFIG, {
       detail: JSON.stringify(detail),

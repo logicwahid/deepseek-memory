@@ -370,7 +370,7 @@ body[data-ds-dark-theme="dark"] .dsm-modal {
   user-select: none !important;
 }
 
-.dsm-settings-entry .ds-dropdown-menu-option__icon {
+.dsm-settings-entry .dsm-settings-entry__icon {
   width: 16px !important;
   height: 16px !important;
   margin-right: 8px !important;
@@ -380,7 +380,7 @@ body[data-ds-dark-theme="dark"] .dsm-modal {
   flex-shrink: 0 !important;
 }
 
-.dsm-settings-entry .ds-dropdown-menu-option__label {
+.dsm-settings-entry .dsm-settings-entry__label {
   flex: 1 !important;
   font-size: 14px !important;
   font-weight: 400 !important;
@@ -393,9 +393,9 @@ body:not(.dark) .dsm-settings-entry {
 }
 
 body.light .dsm-settings-entry:hover,
-body.light .dsm-settings-entry.ds-dropdown-menu-option--hover,
+body.light .dsm-settings-entry:focus-visible,
 body:not(.dark) .dsm-settings-entry:hover,
-body:not(.dark) .dsm-settings-entry.ds-dropdown-menu-option--hover {
+body:not(.dark) .dsm-settings-entry:focus-visible {
   background-color: rgb(241, 243, 245) !important;
 }
 
@@ -405,9 +405,9 @@ body[data-ds-dark-theme="dark"] .dsm-settings-entry {
 }
 
 body.dark .dsm-settings-entry:hover,
-body.dark .dsm-settings-entry.ds-dropdown-menu-option--hover,
+body.dark .dsm-settings-entry:focus-visible,
 body[data-ds-dark-theme="dark"] .dsm-settings-entry:hover,
-body[data-ds-dark-theme="dark"] .dsm-settings-entry.ds-dropdown-menu-option--hover {
+body[data-ds-dark-theme="dark"] .dsm-settings-entry:focus-visible {
   background-color: rgb(67, 69, 74) !important;
 }
 
@@ -532,8 +532,28 @@ body[data-ds-dark-theme="dark"] .dsm-toggle-row {
 .dsm-select-chevron {
   position: absolute;
   right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
   pointer-events: none;
   color: var(--dsm-text-secondary);
+}
+
+/* Single chevron only: the native <select> arrow must be hidden, or
+   it renders next to the custom .dsm-select-chevron SVG (double
+   chevron). `appearance: none` keeps the native control, keyboard
+   navigation and semantics; only the native arrow is removed.
+   Scoped to select (not the number input that also uses .dsm-select)
+   and specific enough to survive the later .dsm-select padding rule. */
+.dsm-settings-container .dsm-select-wrapper select.dsm-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: none;
+  padding-right: 34px;
+}
+
+.dsm-settings-container .dsm-select-wrapper select.dsm-select::-ms-expand {
+  display: none;
 }
 
 .dsm-settings-footer {

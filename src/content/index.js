@@ -21,6 +21,7 @@ import { injectHookScript, setupBridgeEvents, pushConfigToPage } from "./bridge.
 import { mountUi } from "./ui/mount.js";
 import { initSettingsIntegration } from "./ui/SettingsIntegration.js";
 import { initMemoryScanner } from "./scanner.js";
+import { logBootDiagnosticsOnce } from "./diagnostics.js";
 import { i18n } from "../lib/i18n.svelte.js";
 
 const BOOTSTRAP = Symbol.for("__dsmInit");
@@ -40,6 +41,13 @@ async function init() {
   injectHookScript();
   setupBridgeEvents();
   mountUi();
+  // Panel-visibility diagnosis (both branches): if #dsm-root did not
+  // mount, retry once after DeepSeek's first render settles, then log
+  // selector/tag/count diagnostics (console only, no values).
+  setTimeout(() => {
+    if (!document.getElementById("dsm-root")) mountUi();
+    logBootDiagnosticsOnce();
+  }, 1000);
   bindStorageChangeListener();
   pushConfigToPage();
 

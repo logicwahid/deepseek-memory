@@ -4,62 +4,125 @@
  * Injects skills and memory context into DeepSeek's API payloads. System
  * prompt injection, character injection, project RAG, deep research, voice
  * flags, and office-skill scaffolding have been removed.
+ *
+ * UNVERIFIED (Gate 0): DeepSeek's live payload shapes, endpoint paths,
+ * and telemetry behaviour were not confirmed from a live session when
+ * this code was written. The dual-form handling below (a `messages`
+ * array and a single `prompt` string, plus first-message-edit detection
+ * via `message_id` / `parent_message_id`) is a source-based assumption
+ * drawn from the mechanism used by Better DeepSeek v0.1.17, reimplemented
+ * here in this codebase's own code. Confirm it against the Network tab
+ * before relying on it. See src/injected/telemetry-sync.js for the
+ * related, flag-gated telemetry handling.
  */
 
+import {
+  getInjectionRecord,
+  recordInjectionTurn,
+  shouldInjectSystemPrompt,
+} from "./injection-state.js";
+
 /**
- * Track which conversations already received the MEMORY_SYSTEM injection.
- * This is a local Set — independent of the conversation history (which
- * gets stripped by our fetch interceptor). Ensures MEMORY_SYSTEM is only
- * injected on the first 1-2 messages of a conversation.
+ * Detect an edit submission and whether it edits the first message.
+ *
+ * UNVERIFIED: field names (`message_id`, `parent_message_id`,
+ * `is_edit_mode`, `scene`) are assumed from the mechanism reference.
+ * Absent fields mean "not an edit"; a first-message edit is
+ * `message_id === 1` or a missing/empty parent id. Never throws.
  */
-const injectedConversations = new Set();
+export function detectEditContext(payload) {
+  if (!payload || typeof payload !== "object") return { isEdit: false, isFirstEdit: false, messageId: null };
+  const messageId = payload.message_id ?? payload.messageId ?? null;
+  const parentId = payload.parent_message_id ?? payload.parentMessageId ?? null;
+  const scene = String(payload.scene || "");
+  const editFlag = payload.is_edit_mode === 1 || payload.is_edit_mode === true
+    || payload.isEdit === true || scene === "editMessage";
+  const hasIds = messageId !== null && messageId !== undefined;
+  const isEdit = editFlag || hasIds;
+  const parentMissing = parentId === null || parentId === undefined || parentId === "";
+  // Only message_id === 1 positively identifies a first-message edit.
+  // Without an id there is no evidence it is the first message, so
+  // it is treated as a later edit, not a first-message edit.
+  const isFirstEdit = isEdit && hasIds && String(messageId) === "1" && parentMissing;
+  if (!hasIds && !editFlag) return { isEdit: false, isFirstEdit: false, messageId: null };
+  return { isEdit, isFirstEdit, messageId };
+}
+
+/** True when any non-target history message already carries the prompt. */
+export function hasSystemPromptInHistory(messages, excludeTarget = null) {
+  if (!Array.isArray(messages)) return false;
+  for (const msg of messages) {
+    if (msg === excludeTarget) continue;
+    if (extractMessageText(msg).includes("<MEMORY_SYSTEM")) return true;
+  }
+  return false;
+}
+
+function injectionDecision(state, conversationId, userMsgCount, historyHasPrompt, editContext) {
+  const config = (state && state.config) || {};
+  const alreadyInjected = getInjectionRecord(state && state.injectionState, conversationId).injected;
+  // A later-message edit (message_id > 1) is proof this is not the
+  // first turn, even after a reload wiped local state — never inject
+  // the system prompt there unless frequency is "always".
+  if (editContext && editContext.isEdit && !editContext.isFirstEdit && config.injectionFrequency !== "always") {
+    return { shouldInject: false, alreadyInjected };
+  }
+  let shouldInject = shouldInjectSystemPrompt({
+    frequency: config.injectionFrequency,
+    interval: config.injectionInterval,
+    alreadyInjected,
+    historyHasPrompt,
+    userMsgCount,
+  });
+  // Editing the first message re-creates the first turn: the stored
+  // text was stripped of injected blocks, so the prompt must be
+  // re-injected even though this chat was injected before.
+  if (editContext && editContext.isFirstEdit && !historyHasPrompt) shouldInject = true;
+  return { shouldInject, alreadyInjected };
+}
+
+function persistInjectionState(state) {
+  try {
+    if (state && typeof state.persistInjectionState === "function") state.persistInjectionState();
+  } catch {
+    // Persistence is best-effort; in-memory state still applies.
+  }
+}
 
 /**
  * @param {object} payload - Parsed JSON request body
  * @param {object} state - Injected script state
- * @returns {{ changed: boolean, payload: object }}
+ * @returns {{ changed: boolean, payload: object, telemetry: object | null }}
  */
 export function mutatePayload(payload, state) {
   if (!state.sessionUserMsgCounts) state.sessionUserMsgCounts = {};
+  if (!payload || typeof payload !== "object") return { changed: false, payload, telemetry: null };
 
   const messages = resolveMessageArray(payload);
   const conversationId = resolveConversationId(payload);
+  const editContext = detectEditContext(payload);
+  let telemetry = null;
 
   if (messages && messages.length > 0) {
-    state.sessionUserMsgCounts[conversationId] = messages.filter((m) => {
+    const userMsgCount = messages.filter((m) => {
       const role = String(m.role || m.author || "").toLowerCase();
       return role === "user" || role === "human";
     }).length;
-  }
+    state.sessionUserMsgCounts[conversationId] = userMsgCount;
 
-  let changed = false;
-  let target = null;
-
-  if (messages && messages.length > 0) {
-    target = findLastUserMessage(messages) || messages[messages.length - 1];
+    const target = findLastUserMessage(messages) || messages[messages.length - 1];
     const currentText = extractMessageText(target);
 
     if (currentText) {
-      // ALWAYS strip ALL injected blocks from the stored message text.
-      // This ensures DeepSeek never stores injected content — preventing
-      // raw DSM tags from appearing in chat history.
       const cleanText = stripAllInjectedBlocks(currentText);
-
-      // Determine if this is the first or second message (for context window optimization).
-      // Use LOCAL tracking (not conversation history, which gets stripped).
-      const userMsgCount = state.sessionUserMsgCounts[conversationId] || 0;
-      const shouldInjectSystemPrompt = userMsgCount <= 2 && !injectedConversations.has(conversationId);
-
-      // Track that we've injected into this conversation
-      if (shouldInjectSystemPrompt) {
-        injectedConversations.add(conversationId);
-      }
+      const historyHasPrompt = hasSystemPromptInHistory(messages, target);
+      const { shouldInject } = injectionDecision(state, conversationId, userMsgCount, historyHasPrompt, editContext);
 
       const prefix = buildHiddenPrefix(
         cleanText,
         conversationId,
         state,
-        shouldInjectSystemPrompt,
+        shouldInject,
         messages,
         target
       );
@@ -70,30 +133,85 @@ export function mutatePayload(payload, state) {
 
       if (prefix) {
         setMessageText(target, `${prefix}\n\n${cleanText}`);
-        changed = true;
-      } else if (cleanText !== currentText) {
+        telemetry = {
+          conversationId,
+          rawLength: cleanText.length,
+          mutatedLength: prefix.length + 2 + cleanText.length,
+          isFirstTurn: userMsgCount <= 1 || editContext.isFirstEdit,
+          isEdit: editContext.isEdit,
+        };
+        recordInjectionTurn(state.injectionState, conversationId, shouldInject);
+        persistInjectionState(state);
+        return { changed: true, payload, telemetry };
+      }
+      if (cleanText !== currentText) {
         setMessageText(target, cleanText);
-        changed = true;
+        return { changed: true, payload, telemetry: null };
       }
     }
-  } else if (typeof payload.prompt === "string") {
-    const cleanText = stripAllInjectedBlocks(payload.prompt);
-    const prefix = buildHiddenPrefix(cleanText, conversationId, state, true, null, null);
+    return { changed: false, payload, telemetry: null };
+  }
+
+  const promptField = resolvePromptField(payload);
+  if (promptField) {
+    const cleanText = stripAllInjectedBlocks(promptField.text);
+    // Turn counting for the prompt form has no history array to count.
+    // First-message edits are turn 1; otherwise continue from the
+    // last known count (or the persisted injection record), else
+    // estimate turn 2 — UNVERIFIED, flagged for Gate 0 confirmation.
+    let userMsgCount;
+    if (editContext.isFirstEdit) {
+      userMsgCount = 1;
+    } else if (state.sessionUserMsgCounts[conversationId] > 0) {
+      userMsgCount = state.sessionUserMsgCounts[conversationId] + 1;
+    } else {
+      const recorded = getInjectionRecord(state.injectionState, conversationId);
+      userMsgCount = recorded.turns > 0 ? recorded.turns + 1 : 2;
+    }
+    state.sessionUserMsgCounts[conversationId] = userMsgCount;
+
+    const { shouldInject } = injectionDecision(state, conversationId, userMsgCount, false, editContext);
+    const prefix = buildHiddenPrefix(cleanText, conversationId, state, shouldInject, null, null);
 
     window.dispatchEvent(new CustomEvent("dsm:mutation-applied", {
       detail: JSON.stringify({ conversationId, injectedText: prefix || "", userPrompt: cleanText })
     }));
 
     if (prefix) {
-      payload.prompt = `${prefix}\n\n${cleanText}`;
-      changed = true;
-    } else if (cleanText !== payload.prompt) {
-      payload.prompt = cleanText;
-      changed = true;
+      promptField.set(`${prefix}\n\n${cleanText}`);
+      telemetry = {
+        conversationId,
+        rawLength: cleanText.length,
+        mutatedLength: prefix.length + 2 + cleanText.length,
+        isFirstTurn: userMsgCount <= 1 || editContext.isFirstEdit,
+        isEdit: editContext.isEdit,
+      };
+      recordInjectionTurn(state.injectionState, conversationId, shouldInject);
+      persistInjectionState(state);
+      return { changed: true, payload, telemetry };
+    }
+    if (cleanText !== promptField.text) {
+      promptField.set(cleanText);
+      return { changed: true, payload, telemetry: null };
     }
   }
 
-  return { changed, payload };
+  return { changed: false, payload, telemetry: null };
+}
+
+/** Locate a top-level or nested single-prompt string field, if present. */
+export function resolvePromptField(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const holders = [payload, payload.data, payload.chat];
+  for (const holder of holders) {
+    if (holder && typeof holder.prompt === "string") {
+      return {
+        text: holder.prompt,
+        set: (next) => { holder.prompt = next; },
+      };
+    }
+  }
+  return null;
 }
 
 export function resolveMessageArray(payload) {
@@ -160,11 +278,12 @@ export function setMessageText(message, text) {
 /**
  * Build the hidden prefix with skills + memory calls.
  *
- * Injection strategy:
- * - MEMORY_SYSTEM prompt: ONLY on first message of conversation
- *   (ensures AI knows the rules without cluttering every message)
- * - Skills: only on first turn OR when skill set has changed
- * - Memory calls: every turn (all memories injected for full context)
+ * Injection strategy (frequency is decided by the caller via
+ * shouldInjectSystemPrompt in injection-state.js):
+ * - MEMORY_SYSTEM prompt: only when `isFirstUserMessage` (the caller
+ *   passes the frequency decision here) is true.
+ * - Skills: only on first turn OR when skill set has changed.
+ * - Memory calls: every turn (all memories injected for full context).
  */
 export function buildHiddenPrefix(
   userPrompt,

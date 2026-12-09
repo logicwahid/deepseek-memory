@@ -3,6 +3,11 @@ export const STORAGE_KEYS = {
   settings: "dsm_settings",
   skills: "dsm_skills",
   memories: "dsm_memories",
+  // Injection-state (MAIN-world persistence) lives in the page's
+  // localStorage under this key; see src/injected/injection-state.js.
+  // UNVERIFIED: this key name is invented by this extension, not
+  // observed from DeepSeek. It must never collide with a DeepSeek key.
+  injectionState: "dsm_injection_state_v1",
 };
 
 // ── Bridge Events (content ↔ injected) ──
@@ -18,7 +23,21 @@ export const DEFAULT_SETTINGS = {
   disableMemory: false,
   locale: "en",
   syncLocale: true,
+  // UNVERIFIED (Gate 0): frequency/telemetry behaviour is source-based
+  // only until live DeepSeek payloads are confirmed. Defaults preserve
+  // v1.6.0 behaviour: system prompt on the first turn, telemetry
+  // alignment OFF.
+  injectionFrequency: "first",
+  injectionInterval: 3,
+  telemetryAlignmentEnabled: false,
 };
+
+// Injection-frequency modes. "first": system prompt once per chat.
+// "always": every turn. "every_x": every Nth turn (injectionInterval).
+export const INJECTION_FREQUENCIES = ["first", "always", "every_x"];
+
+// Cap for per-chat injection-state records kept in localStorage.
+export const INJECTION_STATE_CAP = 50;
 
 // ── Memory Export Prompt (used by the memory-import flow) ──
 export const MEMORY_EXPORT_PROMPT = [

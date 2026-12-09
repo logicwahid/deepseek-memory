@@ -12,6 +12,7 @@ export function normalizeConfig(config) {
         .map((skill) => ({
           name: String(skill && skill.name ? skill.name : "skill"),
           content: String(skill && skill.content ? skill.content : ""),
+          active: !(skill && skill.active === false),
         }))
         .filter((skill) => skill.content.trim().length > 0)
     : [];
@@ -26,10 +27,21 @@ export function normalizeConfig(config) {
         .filter((item) => item.key && item.value.trim().length > 0)
     : [];
 
+  const frequency = String(config.injectionFrequency || "first").toLowerCase();
+  const interval = Number.parseInt(config.injectionInterval, 10);
+
   return {
     skills,
     memories,
     disableMemory: Boolean(config.disableMemory),
+    // UNVERIFIED: validated here, applied in payload-mutator.js.
+    injectionFrequency: ["first", "always", "every_x"].includes(frequency)
+      ? frequency
+      : "first",
+    injectionInterval: Number.isFinite(interval) && interval >= 1 ? Math.floor(interval) : 3,
+    // Highest-risk flag. Default OFF. Only honoured when the user
+    // explicitly enables it in Settings (see telemetry-sync.js).
+    telemetryAlignmentEnabled: Boolean(config.telemetryAlignmentEnabled),
   };
 }
 

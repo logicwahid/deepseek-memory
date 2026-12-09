@@ -16,6 +16,8 @@
 const ENTRY_ID = "dsm-settings-entry";
 const ENTRY_CLASS = "dsm-settings-entry";
 
+import { logDiagnostics } from "../diagnostics.js";
+
 // Multi-language keywords for the "Download mobile App" item
 const APP_ANCHOR_KEYWORDS = [
   // English
@@ -91,6 +93,15 @@ const ICON_SVG = `
 </svg>`;
 
 let observerStarted = false;
+let diagnosticsLogged = false;
+
+function markInjected() {
+  if (diagnosticsLogged) return;
+  diagnosticsLogged = true;
+  // Console only, selector/tag/counts only — no values. Lets Wahid
+  // distinguish "menu never appears" from "menu appears, memory fails".
+  logDiagnostics("settings-menu");
+}
 
 /**
  * Public API used by content/index.js — starts the integration once and only once.
@@ -102,6 +113,20 @@ export function initSettingsIntegration() {
   // Run once on init in case the dropdown is already mounted.
   scanAndInject();
 
+  // The profile menu is re-rendered on every open (desktop inspection,
+  // 10 Dec 2026: the menu is a plain container of clickable text rows,
+  // with no stable id/class/data attribute in the exposed tree), so a
+  // one-time scan is not enough. Re-check after clicks too: React
+  // renders the menu asynchronously after the click that opens it.
+  let clickTimer = 0;
+  document.addEventListener("click", () => {
+    if (clickTimer) return;
+    clickTimer = window.setTimeout(() => {
+      clickTimer = 0;
+      scanAndInject();
+    }, 150);
+  }, true);
+
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
@@ -110,8 +135,18 @@ export function initSettingsIntegration() {
           injectEntry(node);
           continue;
         }
-        const nested = node.querySelector && node.querySelector(".ds-dropdown-menu, .ds-dropdown");
+        const nested = node.querySelector && node.querySelector(".ds-dropdown-menu, .ds-dropdown, [role='menu'], [role='listbox']");
         if (nested) injectEntry(nested);
+        // Fallback: a newly added subtree that itself looks like the
+        // profile menu (Settings + Log out rows) even without a
+        // recognised menu class. UNVERIFIED: text-based, fragile to
+        // localisation; only used when no class-based menu matched.
+        if (node.querySelector) {
+          const text = (node.textContent || "").toLowerCase();
+          if (text.includes("settings") && text.includes("log out") && !text.includes("rename")) {
+            injectEntry(node);
+          }
+        }
       }
     }
   });
@@ -123,8 +158,31 @@ export function initSettingsIntegration() {
  * Scan visible dropdowns once. Useful right after the content script boots.
  */
 function scanAndInject() {
-  const menus = document.querySelectorAll(".ds-dropdown-menu, .ds-dropdown");
+  const menus = document.querySelectorAll(".ds-dropdown-menu, .ds-dropdown, [role='menu'], [role='listbox']");
   menus.forEach((menu) => injectEntry(menu));
+}
+
+/**
+ * Insert `entry` as a direct child of `menu`, next to the top-level
+ * child that contains `anchor`. Inserting via `anchor.parentNode`
+ * could nest our entry inside another menu option when DeepSeek
+ * wraps options in a container, which also made hover state leak
+ * into the neighbouring native row.
+ */
+function topLevelChild(menu, anchor) {
+  let el = anchor;
+  while (el && el.parentNode && el.parentNode !== menu) el = el.parentNode;
+  return el && el.parentNode === menu ? el : anchor;
+}
+
+function insertEntryAfter(menu, anchor, entry) {
+  const top = topLevelChild(menu, anchor);
+  menu.insertBefore(entry, top.nextSibling);
+}
+
+function insertEntryBefore(menu, anchor, entry) {
+  const top = topLevelChild(menu, anchor);
+  menu.insertBefore(entry, top);
 }
 
 /**
@@ -133,7 +191,17 @@ function scanAndInject() {
 function injectEntry(menu) {
   if (!menu || menu.querySelector("." + ENTRY_CLASS)) return;
 
-  const options = Array.from(menu.querySelectorAll(".ds-dropdown-menu-option, [class*='dropdown-menu-option'], [role='menuitem']"));
+  // UNVERIFIED: option selectors are source-based assumptions. The
+  // desktop inspection (10 Dec 2026) exposed only clickable text rows
+  // with no stable class/data attribute, so fall back to direct
+  // children with short text when no recognised option matches.
+  let options = Array.from(menu.querySelectorAll(".ds-dropdown-menu-option, [class*='dropdown-menu-option'], [role='menuitem'], [role='option']"));
+  if (options.length === 0) {
+    options = Array.from(menu.children || []).filter((el) => {
+      const text = (el.textContent || "").trim();
+      return text.length > 0 && text.length < 80;
+    });
+  }
   if (options.length === 0) return;
 
   // Check if this menu should be excluded (e.g. chat rename/delete menu or model selector)
@@ -147,7 +215,8 @@ function injectEntry(menu) {
   const appOption = findOptionMatching(options, APP_ANCHOR_KEYWORDS);
   if (appOption) {
     const entry = buildEntry();
-    appOption.parentNode.insertBefore(entry, appOption.nextSibling);
+    insertEntryAfter(menu, appOption, entry);
+    markInjected();
     return;
   }
 
@@ -155,7 +224,8 @@ function injectEntry(menu) {
   const settingsOption = findOptionMatching(options, SETTINGS_ANCHOR_KEYWORDS);
   if (settingsOption) {
     const entry = buildEntry();
-    settingsOption.parentNode.insertBefore(entry, settingsOption.nextSibling);
+    insertEntryAfter(menu, settingsOption, entry);
+    markInjected();
     return;
   }
 
@@ -163,7 +233,8 @@ function injectEntry(menu) {
   const logoutOption = findOptionMatching(options, LOGOUT_ANCHOR_KEYWORDS);
   if (logoutOption) {
     const entry = buildEntry();
-    logoutOption.parentNode.insertBefore(entry, logoutOption);
+    insertEntryBefore(menu, logoutOption, entry);
+    markInjected();
     return;
   }
 
@@ -172,7 +243,8 @@ function injectEntry(menu) {
   if (options.length >= 2) {
     const lastOpt = options[options.length - 1];
     const entry = buildEntry();
-    lastOpt.parentNode.insertBefore(entry, lastOpt);
+    insertEntryBefore(menu, lastOpt, entry);
+    markInjected();
   }
 }
 
@@ -213,34 +285,43 @@ function getLocalizedMenuLabel() {
 }
 
 /**
- * Build the menu option DOM node using DeepSeek's own dropdown classes so it
- * blends in seamlessly with the native look.
+ * Build the menu option DOM node.
+ *
+ * Deliberately uses ONLY our own `dsm-settings-entry` class — never
+ * DeepSeek's dropdown-option classes. Sharing DeepSeek's classes made
+ * DeepSeek's own hover handling highlight the neighbouring native
+ * "Settings" row as well when the pointer was over our entry. Our own
+ * hover background is defined in content.css for `.dsm-settings-entry`
+ * alone, and pointer/mouse events are stopped in the capture phase so
+ * DeepSeek's delegated menu hover handling does not treat this entry
+ * as one of its own options. CSS :hover still applies to this node
+ * itself even when JS propagation is stopped.
  */
 function buildEntry() {
   const opt = document.createElement("div");
   opt.id = ENTRY_ID;
-  opt.className = "ds-dropdown-menu-option ds-dropdown-menu-option--none " + ENTRY_CLASS;
+  opt.className = ENTRY_CLASS;
   opt.setAttribute("role", "menuitem");
   opt.setAttribute("tabindex", "0");
 
   const icon = document.createElement("div");
-  icon.className = "ds-dropdown-menu-option__icon";
+  icon.className = "dsm-settings-entry__icon";
   icon.innerHTML = ICON_SVG;
 
   const label = document.createElement("div");
-  label.className = "ds-dropdown-menu-option__label";
+  label.className = "dsm-settings-entry__label";
   label.textContent = getLocalizedMenuLabel();
 
   opt.appendChild(icon);
   opt.appendChild(label);
 
-  // Hover styling fallback in case DeepSeek CSS scoping changes
-  opt.addEventListener("mouseenter", () => {
-    opt.classList.add("ds-dropdown-menu-option--hover");
-  });
-  opt.addEventListener("mouseleave", () => {
-    opt.classList.remove("ds-dropdown-menu-option--hover");
-  });
+  // Keep DeepSeek's delegated hover/focus handling off this entry:
+  // without this, hovering our row could also highlight a native row.
+  // Capture phase, before any ancestor listener runs. Click handling
+  // below is separate and unchanged in behaviour.
+  for (const type of ["mouseover", "mouseout", "pointerover", "pointerout", "focusin", "focusout"]) {
+    opt.addEventListener(type, (e) => e.stopPropagation(), true);
+  }
 
   opt.addEventListener("click", (e) => {
     e.preventDefault();

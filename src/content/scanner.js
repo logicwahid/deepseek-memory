@@ -10,6 +10,7 @@
 
 import state from "./state.js";
 import { extractMemoryWritesFromBlock } from "./parser/memory-parser.js";
+import { findEditBoxes, findMessageContainers } from "./selectors.js";
 import {
   cleanDsmString,
   stripDsmTagsFromUserMessage,
@@ -191,36 +192,23 @@ export function stopMemoryScanner() {
 function stripEditTagFromTextareas() {
   if (!document.body) return;
 
-  // DeepSeek edit textareas — try multiple selectors
-  const selectors = [
-    'textarea[class*="edit"]',
-    'textarea[class*="message"]',
-    'div[contenteditable="true"]',
-    '[class*="edit"] textarea',
-    '[class*="edit"] [contenteditable="true"]',
-    'textarea',
-  ];
+  // Selector fallback chain (see selectors.js). UNVERIFIED: the
+  // desktop inspection verified only that user bubbles expose
+  // Copy/Edit controls, not the edit box's tag/class.
+  const elements = findEditBoxes(document);
+  for (const el of elements) {
+    const value = el.value || el.textContent || "";
+    if (!LEAK_RE.test(value)) continue;
 
-  for (const selector of selectors) {
-    try {
-      const elements = document.querySelectorAll(selector);
-      for (const el of elements) {
-        const value = el.value || el.textContent || "";
-        if (!LEAK_RE.test(value)) continue;
-
-        const cleaned = cleanDsmString(value);
-        if (cleaned !== value) {
-          if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-            el.value = cleaned;
-            // Trigger React's change detection
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-          } else {
-            el.textContent = cleaned;
-          }
-        }
+    const cleaned = cleanDsmString(value);
+    if (cleaned !== value) {
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        el.value = cleaned;
+        // Trigger React's change detection
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      } else {
+        el.textContent = cleaned;
       }
-    } catch (e) {
-      // Invalid selector, skip
     }
   }
 }
@@ -428,10 +416,11 @@ function scanAllElements() {
 function scanAllMessages() {
   if (!document.body) return;
 
-  // Find all user message containers — try multiple selectors
-  const messages = document.querySelectorAll(
-    '.ds-message, [class*="message"], [class*="chat"], [class*="user-msg"]'
-  );
+  // Selector fallback chain (see selectors.js). UNVERIFIED: the
+  // desktop inspection exposed no role/label distinguishing user
+  // from assistant messages, so containers are found by selector
+  // order and processed only when they contain injected markers.
+  const messages = findMessageContainers(document);
 
   for (const msg of messages) {
     if (messageProcessed.has(msg)) continue;
